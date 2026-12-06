@@ -1,11 +1,12 @@
 # ASTRA: space for disaster response, orbital safety and NavIC connectivity
 
-ASTRA is  an interactive web dashboard that combines **live disaster alerts**, **satellite radar flood mapping**, **space-debris and conjunction monitoring** and the **NavIC constellation** in one place. Every data source is free and needs no login.
+ASTRA is  an interactive web dashboard that combines **live disaster alerts**, **satellite radar flood mapping**, **space-debris and conjunction monitoring**, the **NavIC constellation** and **live flight tracking with route safety** in one place. Every data source is free and needs no login.
 
 Hackathon domains covered:
 - **03 Space-based disaster management**: Disaster Watch
 - **04 Satellite navigation and emergency connectivity**: NavIC Link
 - **06 Sustainable space and satellite safety**: Orbital Safety
+- **Also: aviation safety**: Flights (live aircraft tracking and a route safety and delay model that reuses ASTRA's disaster, weather and space-weather feeds)
 
 ## Run it
 
@@ -92,6 +93,35 @@ A live editorial summary, place search, headline numbers, the top alerts, recent
 - **Coverage-quality heatmap** over the NavIC service area.
 - **Emergency broadcast simulator**: packs a live alert into a compact bit frame with CRC-24Q, estimates airtime, checks which NavIC satellites are above 10° at the alert location, and shows the receiver display. The frame layout is ASTRA's own illustrative design, not the official ICD format.
 
+### Flights: live tracking and route safety
+The **Flights** workspace has two pages: **Live radar** (`#flights`) and **Route safety** (`#routes`).
+
+**Live radar**
+- **Every aircraft in view** from live ADS-B: adsb.fi community receivers (about every 10 s, with the ICAO aircraft type) plus a wide-area OpenSky overview. Between updates each aircraft is moved along its track at its ground speed, so the map stays smooth.
+- **A marker shape for each aircraft type**: four-engine jumbos, twin-aisle, single-aisle and regional jets, turboprops, business jets, light aircraft, helicopters, military transports and fighters. Shapes come from the ICAO type code, falling back to the ADS-B emitter category, then speed and altitude. Colour shows altitude. Military aircraft and emergency squawks (7500, 7600, 7700) are highlighted.
+- **Find and filter**: search by callsign, registration, type or hex code; filter by type; show or hide aircraft on the ground and callsign labels; jump to Delhi, Mumbai, Bengaluru, Chennai, Kolkata, Hyderabad, Leh or Dubai.
+- **Click any aircraft** to get its route (from adsbdb), the usual great-circle path between the airports, the track it has flown so far coloured by altitude (OpenSky), its registration and photo, a **live ETA** and a delay against its typical block time, and the route's safety rating.
+- **Usual routes**: an option to draw the planned routes of every flight in view.
+- **Track in 3D**: ride along behind a low-poly 3D model of the aircraft (a glTF built in the browser for each class) at its real altitude on the Cesium globe. Camera modes: Chase, Orbit, Route and Free.
+
+**Route safety**
+Pick any two airports (ICAO or IATA code, or city) and a departure time (now up to 2 days ahead) to get a **safety rating (A–E, 0–100)**, a **delay prediction** and a route map coloured by risk. Popular and tricky routes are one click away: DEL → IXL (Himalaya, mountain airfield), CCU → GAU (monsoon storms), MAA → IXZ (cyclone belt) and others.
+
+The great-circle route is sampled about every 160 km, and each point is checked **at the time the aircraft would be over it**:
+
+| Factor | What the model uses |
+|---|---|
+| Thunderstorms en route | Open-Meteo CAPE, rain rate and thunderstorm weather codes |
+| Clear-air turbulence | Vertical wind shear between 300 and 200 hPa, and jet-stream speed |
+| High terrain | Copernicus DEM height under the route (drift-down and oxygen planning above about 2.5 km) |
+| Cyclones, volcanic ash, warnings | GDACS/EONET cyclones within 350 km and volcanoes within 400 km; SACHET wind and rain warnings within 120 km |
+| Space weather | NOAA Kp now and over the next 24 h (HF radio and GNSS, including NavIC/GPS, degrade more at high latitude) |
+| Departure and arrival airports | Fog and visibility, thunderstorms, heavy rain, snow, gust crosswind on the best runway (OurAirports runway headings), density altitude at high airfields, M5+ earthquakes within 150 km in the last 48 h |
+
+Rating: segment risk = top factor + 0.2 × second + 0.1 × third; route safety = 100 × (1 − (0.6 × worst segment + 0.25 × mean)). A ≥85, B ≥70, C ≥50, D ≥30, E below.
+
+**Delay prediction**: expected delay = an airport congestion prior + time-of-day banks + live ADS-B traffic near each airport (within 45 km, below 12,000 ft) above its normal level + departure and arrival weather + storm deviations en route + cyclone or ash rerouting + the jet-stream effect. The page shows the expected delay, the chance of being more than 15 minutes late (delay treated as exponential with that mean), the chance of cancellation and a breakdown of each component. For a flight already in the air, the ETA uses its current ground speed, a descent allowance, predicted holding at the destination and taxi-in time.
+
 ### Data Gateway
 Every source with its provider, purpose, licence, and live fetch health (latency, size, last error).
 
@@ -115,6 +145,10 @@ Every source with its provider, purpose, licence, and live fetch health (latency
 | CelesTrak GP, SATCAT, SOCRATES | CelesTrak | Orbits, catalogue, conjunctions |
 | tle.ivanstanojevic.me, SatNOGS DB | Community mirrors | Backup orbital elements |
 | NOAA SWPC | NOAA | Kp index, F10.7 solar flux |
+| adsb.fi open data | adsb.fi community receivers | Live aircraft with types (1 request/s) |
+| OpenSky Network | OpenSky | Wide-area aircraft overview, track flown so far |
+| adsbdb | adsbdb.com | Callsign → route, aircraft registry and photo |
+| OurAirports | OurAirports (public domain) | Airport positions, elevations and runway headings |
 
 **CelesTrak etiquette:** CelesTrak blocks clients that re-download the same data more than once per 2 hours. The server caches every query for at least 2 hours, and its circuit breaker stops retrying a failing source for 10 minutes. Don't remove these limits.
 
@@ -125,19 +159,22 @@ browser                                     server/app.py (stdlib HTTP)
 ───────                                     ───────────────────────────
 index.html + css                            /api/*  ──► sources.py   (one builder per feed)
 js/app.js         hash router, lazy views                 │
-js/views/*.js     overview, disaster, orbital,            ▼
-                  navic, gateway                     gateway.py
-js/core/          api (provenance), util,              raw HTTP cache (data/cache, TTL per source)
+js/views/*.js     overview, disaster, safety,             ▼
+                  orbital, fleet, navic, flights,    gateway.py
+                  routes, gateway
+js/core/          api (provenance), util, aircraft,    raw HTTP cache (data/cache, TTL per source)
                   orbitmath (SGP4/DOP), globe          circuit breaker per source
 js/workers/       propagate.js (catalogue SGP4)        derived-result cache → stale → data/snapshots
                   screen.js (conjunction screening)
-```,
+```
+
+The flights backend lives in `server/flights.py` (`/api/flights/cell`, `wide`, `info`, `routes`, `assess`, `airports`), next to `hazard.py` for Safety Check.
 
 Every API response carries an `X-Astra-Provenance` header (`live`, `cache`, `stale` or `snapshot`), which the UI shows.
 
 ## What is real, what is illustrative
 - **Real, live data:** alerts, river discharge, rain forecasts, terrain, satellite orbits, close approaches, radar scenes.
-- **Screening estimates:** public orbit data is accurate to about 1 km, so close approaches are an early-warning screen, not a collision call. Collision chances are illustrative. The safety rating is not an official hazard assessment.
+- **Screening estimates:** public orbit data is accurate to about 1 km, so close approaches are an early-warning screen, not a collision call. Collision chances are illustrative. The safety rating is not an official hazard assessment. The route safety rating and delay prediction are a screening model from public data, not a flight-planning or dispatch tool.
 - **Illustrative:** the NavIC emergency-message frame is our own design, not the official NavIC format. Satellite status comes from the public catalogue, not official ISRO status.
 
 ## Credits
@@ -148,3 +185,4 @@ Hero Earth textures: Solar System Scope (CC BY 4.0), based on NASA imagery. Font
 - Radar change detection uses a single backscatter threshold; wet soil, shadows and speckle can cause false positives. Validate against official flood maps.
 - NavIC status codes come from the public CelesTrak catalogue, not from ISRO's operational bulletins.
 - The NavIC broadcast frame is a demonstration design, not the official message format.
+- Flight coverage depends on community ADS-B receivers, so remote areas and oceans can have gaps. Flight routes come from adsbdb and can be missing or out of date for some callsigns. Delay priors are coarse estimates, not airline data.
